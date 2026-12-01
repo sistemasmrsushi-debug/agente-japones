@@ -23,7 +23,16 @@
 // Si CUALQUIER paso falla, el reporte lo dice explicitamente -- la idea es
 // que un dia "todo bien" sea un mensaje corto y tranquilizador, y un dia con
 // problemas se note de inmediato.
+//
+// NUEVO (01-dic-2026, pedido por Diego: "tengo que monitorear que no me
+// quede sin fondo de dinero"): se agrega una 4ta revision, el saldo de
+// Twilio (es el unico de sus servicios externos que expone una API de saldo
+// -- Railway, OpenAI y Google Cloud se monitorean aparte, configurando un
+// limite de gasto con alertas directo en el panel de cada uno). Consultar
+// el saldo NO tiene costo -- es solo informacion de la cuenta, igual que ver
+// tu saldo en un cajero.
 // =============================================
+const https = require("https");
 const logger = require("./logger");
 const db = require("../db/database");
 const { generarLinkPago } = require("./netpay");
@@ -72,23 +81,96 @@ async function revisarRegistroWebhook() {
   }
 }
 
+// Saldo minimo de Twilio (en la moneda de la cuenta, normalmente USD) antes
+// de avisarle a Diego -- configurable por variable de entorno
+// TWILIO_SALDO_MINIMO sin tocar codigo. Si no se configura, se usa 50 por
+// default.
+async function revisarSaldoTwilio() {
+  try {
+    const sid = process.env.TWILIO_ACCOUNT_SID;
+    const token = process.env.TWILIO_AUTH_TOKEN;
+    if (!sid || !token) {
+      return { ok: false, detalle: "TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN no configurados" };
+    }
+
+    const auth = Buffer.from(`${sid}:${token}`).toString("base64");
+    const resultado = await new Promise((resolve, reject) => {
+      const req = https.request(
+        {
+          hostname: "api.twilio.com",
+          path: `/2010-04-01/Accounts/${sid}/Balance.json`,
+          method: "GET",
+          headers: { Authorization: `Basic ${auth}` },
+          timeout: 10000,
+        },
+        (res) => {
+          let data = "";
+          res.on("data", (chunk) => (data += chunk));
+          res.on("end", () => {
+            try {
+              resolve({ statusCode: res.statusCode, body: JSON.parse(data) });
+            } catch (e) {
+              reject(new Error("Respuesta de Twilio no es JSON valido"));
+            }
+          });
+        }
+      );
+      req.on("timeout", () => {
+        req.destroy();
+        reject(new Error("Timeout consultando saldo de Twilio"));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+    if (resultado.statusCode !== 200) {
+      return { ok: false, detalle: `status ${resultado.statusCode}: ${resultado.body?.message || "error desconocido"}` };
+    }
+
+    const saldo = parseFloat(resultado.body.balance);
+    const moneda = resultado.body.currency || "";
+    const minimo = parseFloat(process.env.TWILIO_SALDO_MINIMO || "50");
+
+    if (isNaN(saldo)) {
+      return { ok: false, detalle: "No se pudo leer el saldo en la respuesta de Twilio" };
+    }
+
+    const bajo = saldo < minimo;
+    return {
+      ok: !bajo,
+      detalle: bajo ? `Saldo bajo: $${saldo} ${moneda} (mínimo configurado: $${minimo} ${moneda})` : null,
+      saldo,
+      moneda,
+    };
+  } catch (error) {
+    return { ok: false, detalle: error.message };
+  }
+}
+
 async function ejecutarPruebaDiaria() {
   logger.info("Ejecutando prueba interna diaria...");
 
-  const [bd, netpay, webhook] = await Promise.all([
+  const [bd, netpay, webhook, twilio] = await Promise.all([
     revisarBaseDeDatos(),
     revisarNetpay(),
     revisarRegistroWebhook(),
+    revisarSaldoTwilio(),
   ]);
 
-  const todoBien = bd.ok && netpay.ok && webhook.ok;
+  const todoBien = bd.ok && netpay.ok && webhook.ok && twilio.ok;
+
+  // El saldo de Twilio se muestra siempre (aunque todo este bien) -- asi
+  // Diego ve el numero real cada dia, no solo cuando ya esta bajo.
+  const infoSaldoTwilio = twilio.saldo !== undefined
+    ? `Saldo Twilio: $${twilio.saldo} ${twilio.moneda}`
+    : "Saldo Twilio: no se pudo consultar";
 
   let mensaje;
   if (todoBien) {
-    mensaje = `✅ Prueba diaria Mr. Sushi: todo funcionando normal.\n\nBase de datos: OK\nNetpay (generar link): OK\nWebhook de Netpay: registrado OK`;
+    mensaje = `✅ Prueba diaria Mr. Sushi: todo funcionando normal.\n\nBase de datos: OK\nNetpay (generar link): OK\nWebhook de Netpay: registrado OK\n${infoSaldoTwilio}`;
   } else {
     const linea = (nombre, r) => `${nombre}: ${r.ok ? "OK" : `❌ FALLO (${r.detalle})`}`;
-    mensaje = `⚠️ Prueba diaria Mr. Sushi: hay un problema.\n\n${linea("Base de datos", bd)}\n${linea("Netpay (generar link)", netpay)}\n${linea("Webhook de Netpay", webhook)}\n\nRevisa esto antes de que afecte a un cliente real.`;
+    mensaje = `⚠️ Prueba diaria Mr. Sushi: hay un problema.\n\n${linea("Base de datos", bd)}\n${linea("Netpay (generar link)", netpay)}\n${linea("Webhook de Netpay", webhook)}\n${linea("Saldo Twilio", twilio)}\n\nRevisa esto antes de que afecte a un cliente real.`;
   }
 
   logger.info(`Resultado de prueba diaria: ${todoBien ? "OK" : "CON FALLOS"}`);
@@ -115,7 +197,7 @@ async function ejecutarPruebaDiaria() {
 
   return {
     ok: todoBien,
-    bd, netpay, webhook,
+    bd, netpay, webhook, twilio,
     mensaje,
     whatsappEnviado: resultadoWhatsapp.enviado,
     whatsappError: resultadoWhatsapp.enviado ? null : resultadoWhatsapp.error,

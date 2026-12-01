@@ -1060,7 +1060,10 @@ async function probarSistema(btn) {
 
   const linea = (nombre, chk) => `${chk.ok ? '✅' : '❌'} ${nombre}${chk.ok ? '' : ` -- ${chk.detalle}`}`;
   let texto = `${data.ok ? '✅ Todo funcionando normal.' : '⚠️ Hay un problema:'}\n`
-    + `${linea('Base de datos', data.bd)}\n${linea('Netpay (generar link)', data.netpay)}\n${linea('Webhook de Netpay', data.webhook)}`;
+    + `${linea('Base de datos', data.bd)}\n${linea('Netpay (generar link)', data.netpay)}\n${linea('Webhook de Netpay', data.webhook)}\n${linea('Saldo Twilio', data.twilio)}`;
+  if (data.twilio && data.twilio.saldo !== undefined) {
+    texto += ` (Twilio: $${data.twilio.saldo} ${data.twilio.moneda})`;
+  }
   // CORREGIDO (13-oct-2026): antes solo se revisaba si TELEFONO_DUENO
   // existía, no si el WhatsApp de verdad se mandó -- por eso un numero mal
   // formateado (sin el "+") pasaba la prueba sin avisar nada. Ahora se usa
