@@ -84,6 +84,13 @@ router.put("/api/admin/sucursales/:id", requireGerente, async (req, res) => {
     const { id } = req.params;
     const {
       direccion, telefono, telefono_transferencia, whatsapp, horario_apertura, horario_cierre,
+      // CORREGIDO (04-dic-2026, reportado por Diego: la casilla general
+      // "Activo" no se guardaba -- el botón sí la mandaba, pero esta ruta
+      // nunca la leia de req.body ni la pasaba a actualizarSucursal, asi que
+      // se perdia en el camino para TODAS las sucursales, no solo una. La
+      // columna/el whitelist en database.js ya la aceptaban desde antes,
+      // solo faltaba aqui.
+      activo,
       // NUEVO (17-nov-2026, pedido por Diego): integracion con el POS de
       // Grupo Telnet -- el numero de sucursal que usa Telnet (distinto del
       // "id" interno nuestro), la terminal de cobro para pedidos pagados en
@@ -96,7 +103,7 @@ router.put("/api/admin/sucursales/:id", requireGerente, async (req, res) => {
         (isNaN(Number(telnet_sucursal_id)) || Number(telnet_sucursal_id) <= 0))
       return res.status(400).json({ error: "El número de sucursal en Telnet debe ser un número mayor a 0" });
     const sucursal = await db.actualizarSucursal(id, {
-      direccion, telefono, telefono_transferencia, whatsapp, horario_apertura, horario_cierre,
+      direccion, telefono, telefono_transferencia, whatsapp, horario_apertura, horario_cierre, activo,
       telnet_sucursal_id, telnet_terminal_tarjeta, telnet_activo,
     });
     if (!sucursal) return res.status(404).json({ error: "Sucursal no encontrada o sin cambios validos" });

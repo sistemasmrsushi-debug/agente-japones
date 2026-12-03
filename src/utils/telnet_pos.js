@@ -161,9 +161,15 @@ function esErrorTemporal(mensajeError) {
 async function llamarWsTelnet(body, intento = 1) {
   let resultado;
   try {
+    // CORREGIDO (03-dic-2026, prueba real con Diego): un pedido real tarda
+    // ~22 segundos en ir y volver (su sistema conecta por VPN con la
+    // terminal fisica de la sucursal) -- con 15 segundos de limite, estabamos
+    // cortando pedidos que en realidad SI se iban a registrar bien, dandolos
+    // por fallidos (y reintentando) antes de tiempo. Se sube a 40 segundos
+    // para dejar margen.
     const { data } = await axios.post(process.env.TELNET_URL, body, {
       headers: { "Content-Type": "application/json" },
-      timeout: 15000,
+      timeout: 40000,
     });
     resultado = { exito: true, data };
   } catch (error) {
