@@ -64,6 +64,46 @@ function validarFirmaTwilio(req, res, next) {
   next();
 }
 
+// ── LIMITE DE MENSAJES POR NUMERO ──────────────────────────────────────────────
+// NUEVO (03-dic-2026, pedido por Diego: le preocupa el costo de OpenAI si
+// alguien "juega" con el bot mandando muchos mensajes seguidos sin intencion
+// real de pedir). Guarda, por numero, los timestamps de sus mensajes mas
+// recientes -- vive solo en memoria (se reinicia si Railway redespliega), que
+// esta bien porque esto es una proteccion contra abuso en el momento, no un
+// registro que necesite sobrevivir un reinicio.
+const VENTANA_LIMITE_MENSAJES_MS = 10 * 60 * 1000; // 10 minutos
+// CORREGIDO (03-dic-2026, Diego probo el bot y en 2 minutos de conversacion
+// normal -- pidiendo info del menu, preguntando, pidiendo sugerencias -- ya
+// habia mandado mas de 20 mensajes): 20 en 10 minutos SI se puede alcanzar
+// con una conversacion real y rapida, asi que se subio a 60 -- un cliente
+// muy platicador en una racha sostenida de 10 minutos seguidos dificilmente
+// llega ahi, pero alguien mandando mensajes cada 1-2 segundos sin parar (un
+// script o un flood real) lo alcanza en un par de minutos. De cualquier
+// forma el costo real de OpenAI por mensaje es minimo (gpt-4o-mini, unos
+// $0.0006 USD por mensaje en promedio) -- este limite es mas para frenar un
+// flood sostenido de cientos de mensajes que para cuidar centavos.
+const MAX_MENSAJES_EN_VENTANA = 60;
+const mensajesRecientesPorTelefono = new Map(); // telefono -> [timestamps]
+const avisoLimiteEnviado = new Set(); // a quien ya se le aviso "bajale la velocidad" en esta racha
+
+// Regresa true si este numero ya se paso del limite -- y de paso registra el
+// mensaje actual. Se cuenta CUALQUIER mensaje que llegue al webhook (texto,
+// ubicacion, audio/foto), no solo los que le toca contestar la IA, porque
+// cada uno igual genera una respuesta nuestra por WhatsApp.
+function excedioLimiteDeMensajes(telefono) {
+  const ahora = Date.now();
+  const timestamps = (mensajesRecientesPorTelefono.get(telefono) || []).filter(
+    (t) => ahora - t < VENTANA_LIMITE_MENSAJES_MS
+  );
+  timestamps.push(ahora);
+  mensajesRecientesPorTelefono.set(telefono, timestamps);
+  if (timestamps.length <= MAX_MENSAJES_EN_VENTANA) {
+    avisoLimiteEnviado.delete(telefono); // ya volvio a estar dentro del limite -- se le puede volver a avisar si se pasa otra vez
+    return false;
+  }
+  return true;
+}
+
 // ── Detecta confirmacion simple ───────────────────────────────────────────────
 function esConfirmacion(texto) {
   const t = texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
@@ -635,7 +675,21 @@ async function crearPedidoDomicilioYPedirPago(telefono, opts) {
         // avisa a Diego tambien, en el momento, para que pueda revisar en
         // Netpay si el cliente de verdad pago antes de que se pierda el
         // pedido sin que nadie se de cuenta.
-        notificarDueno(`🟠 Un pedido se canceló automáticamente por falta de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nLink de pago: ${resultadoPago.linkPago}\n\nSi el cliente dice que sí pagó, revisa manualmente en el panel de Netpay -- puede ser que el aviso de pago no nos haya llegado.`);
+        // AMPLIADO (03-dic-2026, pedido por Diego: le preocupan las alertas
+        // falsas): un numero que repite esto varias veces el mismo dia ya no
+        // es un posible fallo aislado de Netpay (eso se ve una vez, no
+        // seguido) -- mas probable es alguien jugando con el bot. Se avisa
+        // como antes la 1a vez (por si de verdad fue un fallo de Netpay), una
+        // nota informativa a la 3a, y despues de eso solo queda en el log --
+        // sin seguir saturando el WhatsApp de Diego por el mismo numero.
+        const canceladosHoy = await db.contarPedidosCanceladosRecientes(telefono, 24);
+        if (canceladosHoy <= 1) {
+          notificarDueno(`🟠 Un pedido se canceló automáticamente por falta de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nLink de pago: ${resultadoPago.linkPago}\n\nSi el cliente dice que sí pagó, revisa manualmente en el panel de Netpay -- puede ser que el aviso de pago no nos haya llegado.`);
+        } else if (canceladosHoy === 3) {
+          notificarDueno(`ℹ️ El número ${telefono.replace("whatsapp:", "")} ya lleva ${canceladosHoy} pedidos cancelados por falta de pago hoy. Probablemente no es un cliente real (o está probando el sistema) -- no te vamos a seguir avisando por cada uno hoy.`);
+        } else {
+          logger.info(`Pedido ${pedido.id}: aviso a Diego omitido (${telefono} ya lleva ${canceladosHoy} cancelaciones hoy)`);
+        }
       }
     }, 15 * 60 * 1000);
   } else {
@@ -699,6 +753,20 @@ router.post("/webhook", validarFirmaTwilio, async (req, res) => {
     // (mezcla de canales: SMS entrante / WhatsApp saliente).
     if (!telefono.startsWith("whatsapp:")) {
       logger.info(`Mensaje ignorado (no es WhatsApp, probablemente SMS): ${telefono}`);
+      return;
+    }
+
+    // NUEVO (03-dic-2026, pedido por Diego): si este numero ya se paso del
+    // limite de mensajes, se ignora (ni se le manda nada a la IA ni se
+    // procesa como pedido/GPS/etc.) para no seguir generando costo mientras
+    // siga mandando mensajes muy seguido. Se le avisa UNA sola vez por racha,
+    // no en cada mensaje bloqueado.
+    if (excedioLimiteDeMensajes(telefono)) {
+      if (!avisoLimiteEnviado.has(telefono)) {
+        avisoLimiteEnviado.add(telefono);
+        logger.warn(`${telefono} supero el limite de ${MAX_MENSAJES_EN_VENTANA} mensajes en ${VENTANA_LIMITE_MENSAJES_MS / 60000} min -- se ignoran sus siguientes mensajes por un rato.`);
+        await enviarMensaje(telefono, "Estamos recibiendo muchos mensajes tuyos muy seguido 🙏 Danos unos minutos y vuelve a escribir.");
+      }
       return;
     }
 

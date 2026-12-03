@@ -120,6 +120,21 @@ router.get("/api/sesion", requireAuth, async (req, res) => {
   });
 });
 
+// NUEVO (03-dic-2026, pedido por Diego: "que pudiera tener como un mapa donde
+// al ir poniendo la direccion vaya saliendo alternativas"): el navegador
+// necesita su PROPIA llave de Google Maps para cargar el mapa y las
+// sugerencias de direccion en el panel "Domicilio" -- es distinta de
+// GOOGLE_MAPS_KEY (esa es solo para el servidor, geocodificacion para Uber
+// Direct). Esta llave SI queda visible en el codigo de la pagina -- es
+// normal para este tipo de llave de Google Maps, se protege restringiendola
+// por dominio (HTTP referrer) en Google Cloud Console, no escondiendola.
+// Por eso igual solo se la entregamos a quien ya inicio sesion. Si la
+// variable no esta configurada, el campo de direccion sigue funcionando
+// como texto libre, nada mas sin sugerencias ni mapa.
+router.get("/api/config/maps-key", requireAuth, async (req, res) => {
+  res.json({ key: process.env.GOOGLE_MAPS_BROWSER_KEY || null });
+});
+
 router.get("/api/pedidos", requireAuth, async (req, res) => {
   try {
     const { rol, sucursal, sucursales } = req.sesion; // viene del token, no del query param del cliente

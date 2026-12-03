@@ -214,9 +214,13 @@ tr.fila-modificada{background:rgba(212,134,10,0.08)}
         <input class="admin-input" id="lm-nombre" placeholder="Nombre del cliente (opcional)">
       </div>
       <div class="admin-form">
-        <input class="admin-input" id="lm-direccion" placeholder="Dirección completa (calle, número, colonia, ciudad)" style="flex:1;min-width:280px">
+        <input class="admin-input" id="lm-direccion" placeholder="Dirección completa (calle, número, colonia, ciudad)" style="flex:1;min-width:280px" autocomplete="off">
         <input class="admin-input" id="lm-referencias" placeholder="Referencias (opcional)">
       </div>
+      <!-- NUEVO (03-dic-2026, pedido por Diego): mapa de confirmacion -- aparece
+           solo despues de elegir una direccion sugerida, para ver de un vistazo
+           que el pin cayo en el lugar correcto antes de generar el link. -->
+      <div id="lm-mapa" style="display:none;height:220px;margin-top:0.6rem;border:1px solid var(--borde)"></div>
       <div class="conectividad-titulo" style="margin-top:1rem">Platillos del pedido</div>
       <div class="admin-form">
         <select class="admin-input" id="lm-item-select"></select>
@@ -393,6 +397,10 @@ let sesion = null, todosLosPedidos = [], filtroActual = 'todos';
 let todasLasQuejas = [], filtroQuejasActual = 'todas';
 // Estado del panel "Generar link" (pedido manual por sucursal, ver mas abajo).
 let menuActivoCargado = false, menuItemsLinkManual = [], carritoLinkManual = [];
+// NUEVO (03-dic-2026, pedido por Diego): autocompletado de direccion + mapa
+// de confirmacion en el panel "Domicilio" (ver iniciarAutocompletadoDireccion
+// mas abajo).
+let mapaDireccionCargado = false, mapaDireccionInstancia = null, marcadorDireccion = null, autocompleteDireccion = null;
 setInterval(() => { document.getElementById('reloj').textContent = new Date().toLocaleString('es-MX',{weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}); }, 1000);
 document.getElementById('inp-password').addEventListener('keydown', e => { if(e.key==='Enter') login(); });
 
@@ -865,6 +873,65 @@ function cambiarTab(tab) {
   if(tab==='admin') cambiarSubtabAdmin('menu');
   if(tab==='reportes') cargarReportesPanel();
   if(tab==='linkmanual' && !menuActivoCargado) cargarMenuLinkManual();
+  if(tab==='linkmanual' && !mapaDireccionCargado) iniciarAutocompletadoDireccion();
+}
+
+// NUEVO (03-dic-2026, pedido por Diego: "que pudiera tener como un mapa donde
+// al ir poniendo la direccion vaya saliendo alternativas"): convierte el
+// campo de texto libre de direccion en un autocompletado de Google (sugiere
+// direcciones reales mientras escribes) y, al elegir una, muestra un mapa
+// chiquito con un pin para confirmar de un vistazo que cayo en el lugar
+// correcto -- sin esto, antes solo se escribia la direccion a ciegas y la
+// unica forma de detectar un error era que el repartidor se perdiera.
+async function iniciarAutocompletadoDireccion() {
+  if (mapaDireccionCargado) return;
+  // Se marca como "ya intentado" de una vez, aunque falle -- asi no se
+  // reintenta la llamada a /api/config/maps-key cada vez que se cambia de
+  // pestaña, y el campo sigue funcionando normal como texto libre.
+  mapaDireccionCargado = true;
+  try {
+    const r = await fetchAuth('/api/config/maps-key');
+    const data = await r.json();
+    if (!data.key) return; // sin llave de navegador configurada en Railway/`.env`
+    await cargarScriptGoogleMaps(data.key);
+    const input = document.getElementById('lm-direccion');
+    autocompleteDireccion = new google.maps.places.Autocomplete(input, {
+      componentRestrictions: { country: 'mx' },
+      fields: ['formatted_address', 'geometry'],
+    });
+    autocompleteDireccion.addListener('place_changed', () => {
+      const lugar = autocompleteDireccion.getPlace();
+      if (!lugar || !lugar.geometry) return; // escribio texto y le dio Enter sin elegir ninguna sugerencia
+      input.value = lugar.formatted_address;
+      mostrarMapaDireccion(lugar.geometry.location);
+    });
+  } catch {
+    // si falla cargar Google Maps (sin internet, llave invalida, etc.) la
+    // direccion se sigue pudiendo escribir a mano sin ningun problema.
+  }
+}
+
+function cargarScriptGoogleMaps(key) {
+  return new Promise((resolve, reject) => {
+    if (window.google && window.google.maps && window.google.maps.places) return resolve();
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${key}&libraries=places&language=es&region=MX`;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+}
+
+function mostrarMapaDireccion(ubicacion) {
+  const contenedor = document.getElementById('lm-mapa');
+  contenedor.style.display = 'block';
+  if (!mapaDireccionInstancia) {
+    mapaDireccionInstancia = new google.maps.Map(contenedor, { zoom: 16, center: ubicacion, disableDefaultUI: true, zoomControl: true });
+    marcadorDireccion = new google.maps.Marker({ map: mapaDireccionInstancia, position: ubicacion });
+  } else {
+    mapaDireccionInstancia.setCenter(ubicacion);
+    marcadorDireccion.setPosition(ubicacion);
+  }
 }
 
 let alarmaInterval = null;
@@ -1618,6 +1685,7 @@ async function generarLinkManual() {
     document.getElementById('lm-nombre').value = '';
     document.getElementById('lm-direccion').value = '';
     document.getElementById('lm-referencias').value = '';
+    document.getElementById('lm-mapa').style.display = 'none'; // se oculta hasta la siguiente direccion elegida
     carritoLinkManual = [];
     renderCarritoLinkManual();
     cargarDatos(); // para que el pedido ya aparezca en la pestaña Pedidos

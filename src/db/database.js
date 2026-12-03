@@ -385,6 +385,23 @@ async function obtenerPedidoPendientePagoPorTelefono(telefono) {
   return rows[0] || null;
 }
 
+// NUEVO (03-dic-2026, pedido por Diego: le preocupan las alertas falsas
+// cuando alguien arma pedidos falsos sin intencion de pagar) -- cuenta
+// cuantos pedidos de este telefono se cancelaron por falta de pago en las
+// ultimas X horas. Un numero que se repite varias veces en el mismo dia ya
+// no es un posible fallo aislado de Netpay (eso se ve una vez, no seguido) --
+// mas probable es alguien jugando con el bot. Se usa en whatsapp.js para
+// avisarle a Diego solo la primera vez (y una nota informativa a la 3a), en
+// vez de un WhatsApp por cada pedido cancelado. Ver tambien
+// contarPedidosCanceladosRecientes en el doc de riesgos de Telnet.
+async function contarPedidosCanceladosRecientes(telefono, horas) {
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS total FROM pedidos WHERE telefono_cliente = $1 AND estado = 'cancelado' AND fecha > NOW() - ($2 * INTERVAL '1 hour')`,
+    [telefono, horas]
+  );
+  return rows[0]?.total || 0;
+}
+
 // Pedidos ya "pendiente" (confirmados/pagados, listos para preparar) que
 // llevan mas de X minutos sin que nadie del restaurante los marque como
 // "en_proceso" -- candidatos a cancelar automaticamente para no dejar al
@@ -1097,6 +1114,7 @@ module.exports = {
   guardarPedido,
   obtenerPedidos,
   obtenerPedidoPendientePagoPorTelefono,
+  contarPedidosCanceladosRecientes,
   obtenerPedidosPendientesVencidos,
   actualizarEstadoPedido,
   marcarPedidoPagado,
