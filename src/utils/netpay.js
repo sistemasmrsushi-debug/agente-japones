@@ -295,8 +295,20 @@ async function consultarEstatusTransaccion(transactionId, secretKey) {
   return new Promise((resolve, reject) => {
     const key = secretKey || process.env.NETPAY_SECRET_KEY;
 
+    // CORREGIDO (04-dic-2026, hallazgo de revision de codigo, pedido por
+    // Diego -- "que arregle todo para que en produccion no tenga
+    // problemas"): esta funcion tenia el hostname de SANDBOX fijo sin
+    // importar NETPAY_ENV, a diferencia de generarLinkPago/
+    // consultarEstatusPorSesion/reembolsarTransaccion que ya usaban
+    // getHostname() correctamente. Esta funcion es la que identifica a que
+    // pedido pertenece un pago real (sessionLink.paid en webhook_netpay.js
+    // la llama para resolver el transactionId) -- si el negocio regresa a
+    // produccion (NETPAY_ENV=production) con esto fijo en sandbox, las
+    // confirmaciones de pago reales fallarian en silencio, igual que el
+    // incidente del certificado SSL de Netpay (ver nota en
+    // consultarEstatusPorSesion mas abajo).
     const options = {
-      hostname: "gateway-154.netpaydev.com",
+      hostname: getHostname(),
       path: `/gateway-ecommerce/v3/transactions/${transactionId}`,
       method: "GET",
       headers: { "Content-Type": "application/json", "Authorization": key },
@@ -539,8 +551,13 @@ async function registrarWebhook(secretKey) {
 
     const body = JSON.stringify({ webhook: webhookUrl });
 
+    // CORREGIDO (04-dic-2026, mismo hallazgo que consultarEstatusTransaccion
+    // arriba): tambien tenia el hostname de sandbox fijo. Esta funcion
+    // registra ante Netpay a donde mandar los avisos de pago -- si se
+    // corre en produccion con esto fijo en sandbox, se estaria registrando
+    // el webhook ante el ambiente equivocado de Netpay.
     const options = {
-      hostname: "gateway-154.netpaydev.com",
+      hostname: getHostname(),
       path: "/gateway-ecommerce/v3/webhooks/",
       method: "PUT",
       // NUEVO (12-oct-2026, reportado por Diego: el boton "Probar sistema"
