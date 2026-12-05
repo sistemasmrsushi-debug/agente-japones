@@ -1131,16 +1131,18 @@ async function probarSistema(btn) {
   if (data.twilio && data.twilio.saldo !== undefined) {
     texto += ` (Twilio: $${data.twilio.saldo} ${data.twilio.moneda})`;
   }
-  // CORREGIDO (13-oct-2026): antes solo se revisaba si TELEFONO_DUENO
-  // existía, no si el WhatsApp de verdad se mandó -- por eso un numero mal
-  // formateado (sin el "+") pasaba la prueba sin avisar nada. Ahora se usa
-  // el resultado real del envío (whatsappEnviado/whatsappError).
-  if (data.whatsappEnviado) {
-    texto += `\n\n📲 El aviso por SMS sí se envió -- revisa tu teléfono.`;
+  // CORREGIDO (13-oct-2026): antes solo se revisaba si la variable de
+  // destino existía, no si el aviso de verdad se mandó. Ahora se usa el
+  // resultado real del envío (correoEnviado/correoError).
+  // CAMBIADO (05-dic-2026): el aviso pasó de SMS a correo (ver
+  // src/utils/correo.js) -- es solo informativo, no justifica el costo del
+  // SMS.
+  if (data.correoEnviado) {
+    texto += `\n\n📧 El aviso por correo sí se envió -- revisa tu bandeja de entrada.`;
   } else {
-    texto += `\n\n📵 El aviso por SMS NO se pudo enviar: ${data.whatsappError || 'razón desconocida'}.`;
+    texto += `\n\n📧 El aviso por correo NO se pudo enviar: ${data.correoError || 'razón desconocida'}.`;
   }
-  mostrarBannerSistema(texto, !data.ok || !data.whatsappEnviado);
+  mostrarBannerSistema(texto, !data.ok || !data.correoEnviado);
 }
 function mostrarBannerSistema(texto, falla) {
   const banner = document.getElementById('sistema-banner');

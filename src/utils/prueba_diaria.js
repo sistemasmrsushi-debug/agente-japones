@@ -5,8 +5,8 @@
 // quedado registrado a una URL vieja, sin que nadie se diera cuenta hasta
 // que un cliente se quejo), Diego pidio una prueba interna diaria que
 // confirme que todo el flujo sigue funcionando, y que le llegue el
-// resultado por WhatsApp -- para enterarse de un problema ANTES de que un
-// cliente real lo sufra, en vez de despues.
+// resultado -- para enterarse de un problema ANTES de que un cliente real
+// lo sufra, en vez de despues.
 //
 // Que revisa (conectividad, no un pedido real de un cliente):
 //   1. Base de datos: que se pueda consultar la tabla de pedidos.
@@ -17,8 +17,15 @@
 //   3. Webhook de Netpay: se vuelve a registrar la URL actual (ya se hace
 //      en cada arranque del servidor, ver index.js -- esto es un respaldo
 //      extra para cuando el servidor lleva muchos dias sin reiniciarse).
-//   4. WhatsApp: el reporte mismo viaja por WhatsApp a Diego, asi que si le
-//      llega, ya se confirmo que Twilio funciona.
+//   4. Saldo de Twilio (ver mas abajo).
+//
+// CAMBIADO (05-dic-2026): el reporte viajaba por WhatsApp (en realidad por
+// SMS, ver alertas.js) y de paso eso confirmaba que Twilio funcionaba. Ya
+// no es asi -- el reporte ahora viaja por correo (ver correo.js), porque es
+// solo informativo, no una emergencia con un cliente real, y cada aviso por
+// SMS costaba $0.75-$0.90 USD (los emojis forzaban una codificacion de SMS
+// mas cara). Las alertas en tiempo real durante un pedido real SI siguen
+// siendo por SMS, porque ahi si importa la urgencia.
 //
 // Si CUALQUIER paso falla, el reporte lo dice explicitamente -- la idea es
 // que un dia "todo bien" sea un mensaje corto y tranquilizador, y un dia con
@@ -37,7 +44,14 @@ const logger = require("./logger");
 const db = require("../db/database");
 const { generarLinkPago } = require("./netpay");
 const { registrarWebhook } = require("./netpay");
-const { notificarDueno } = require("./alertas");
+// CAMBIADO (05-dic-2026, hallazgo real con Diego: el saldo de Twilio
+// bajaba casi $2 USD en un dia de pruebas): el aviso de la prueba diaria
+// pasa de SMS a correo (ver correo.js) -- es solo informativo, no una
+// emergencia con un cliente real, asi que no necesita el costo ni la
+// urgencia del SMS. Las alertas EN TIEMPO REAL durante un pedido real
+// (webhook_netpay.js, whatsapp.js) siguen usando notificarDueno() por SMS
+// sin cambios.
+const { notificarDuenoPorCorreo } = require("./correo");
 
 async function revisarBaseDeDatos() {
   try {
@@ -177,34 +191,31 @@ async function ejecutarPruebaDiaria() {
 
   // NUEVO (12-oct-2026, pedido por Diego: "no tengo un mensaje que me diga
   // que todo bien, me preocupa eso"): antes esta funcion no regresaba nada
-  // -- solo mandaba el WhatsApp y ya. Ahora se regresa el detalle para que
-  // el boton "Probar sistema ahora" del dashboard (ver /api/sistema/probar
-  // en dashboard.js) pueda mostrarlo EN PANTALLA, sin depender de que el
-  // WhatsApp llegue.
+  // -- solo mandaba el aviso y ya. Ahora se regresa el detalle para que el
+  // boton "Probar sistema ahora" del dashboard (ver /api/sistema/probar en
+  // dashboard.js) pueda mostrarlo EN PANTALLA, sin depender de que el
+  // aviso llegue.
   //
-  // CORREGIDO (13-oct-2026, caso real con Diego): la primera version de
-  // esto solo revisaba `!!process.env.TELEFONO_DUENO` (si la variable
-  // EXISTE), no si el envio de verdad funciono -- asi que cuando
-  // TELEFONO_DUENO estaba mal formateado (le faltaba el "+" que exige
-  // Twilio, ver normalizarWhatsapp en alertas.js) el boton decia que todo
-  // estaba bien, pero el WhatsApp nunca llegaba, sin ninguna pista de por
-  // que. Ahora se usa el resultado REAL de notificarDueno() (que ya
-  // regresa si se pudo enviar o no, y el error exacto de Twilio si fallo).
-  const resultadoWhatsapp = await notificarDueno(mensaje);
-  if (!resultadoWhatsapp.enviado) {
-    logger.warn("El aviso de 'todo bien' por WhatsApp no se pudo enviar: " + resultadoWhatsapp.error);
+  // CORREGIDO (13-oct-2026, caso real con Diego, entonces por SMS): la
+  // primera version de esto solo revisaba si la variable de destino
+  // EXISTIA, no si el envio de verdad funciono -- asi que un destino mal
+  // configurado hacia que el boton dijera que todo estaba bien, aunque el
+  // aviso nunca llegara, sin ninguna pista de por que. Por eso se usa el
+  // resultado REAL de notificarDuenoPorCorreo() (que regresa si se pudo
+  // enviar o no, y el error exacto de Resend si fallo) -- se mantuvo este
+  // mismo criterio al cambiar de SMS a correo (05-dic-2026).
+  const resultadoCorreo = await notificarDuenoPorCorreo("Prueba diaria Mr. Sushi", mensaje);
+  if (!resultadoCorreo.enviado) {
+    logger.warn("El aviso de 'todo bien' por correo no se pudo enviar: " + resultadoCorreo.error);
   }
 
   return {
     ok: todoBien,
     bd, netpay, webhook, twilio,
     mensaje,
-    whatsappEnviado: resultadoWhatsapp.enviado,
-    whatsappError: resultadoWhatsapp.enviado ? null : resultadoWhatsapp.error,
-    // Se deja whatsappConfigurado por compatibilidad con cualquier cosa que
-    // ya lo estuviera leyendo -- pero whatsappEnviado es el dato que de
-    // verdad importa ahora.
-    whatsappConfigurado: !!process.env.TELEFONO_DUENO,
+    correoEnviado: resultadoCorreo.enviado,
+    correoError: resultadoCorreo.enviado ? null : resultadoCorreo.error,
+    correoConfigurado: !!process.env.CORREO_DUENO,
   };
 }
 
@@ -231,7 +242,7 @@ function horaLocalMexico() {
 }
 
 function iniciarPruebaDiaria() {
-  logger.info(`Prueba interna diaria activa -> se ejecuta ~${HORA_OBJETIVO}:00 hora CDMX, reporta por WhatsApp al dueno`);
+  logger.info(`Prueba interna diaria activa -> se ejecuta ~${HORA_OBJETIVO}:00 hora CDMX, reporta por correo al dueno`);
   setInterval(async () => {
     const { hora, fecha } = horaLocalMexico();
     if (hora === HORA_OBJETIVO && ultimaFechaEjecutada !== fecha) {
