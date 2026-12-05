@@ -9,7 +9,7 @@ const { validarDireccion, calcularDistanciaKm, geocodificarInverso } = require("
 const { generarLinkPago } = require("../utils/netpay");
 const { estaAbierto, textoHorario } = require("../utils/horario");
 const { validarCupon, calcularDescuento } = require("../utils/cupones");
-const { notificarDueno } = require("../utils/alertas");
+const { notificarDueno, notificarDuenoPedido } = require("../utils/alertas");
 // NUEVO (17-nov-2026, pedido por Diego): mandar el pedido al POS de Grupo
 // Telnet en cuanto queda confirmado SIN pasar por Netpay -- pedidos de
 // sucursal (se pagan en persona) y el caso raro de un pedido a domicilio
@@ -312,7 +312,7 @@ async function reenviarLinkPago(pedido) {
     `Tuvimos un problema generando tu nuevo link de pago. Te contactaremos en breve para ayudarte a completar el pago.`
   );
   logger.error(`Fallo generacion de link de pago (reintento) para ${pedido.id}: ${resultadoPago.error}`);
-  notificarDueno(`🔴 Netpay falló al reintentar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya intentó pagar antes y ahora está reintentando -- probablemente esté esperando respuesta.`);
+  notificarDuenoPedido(pedido, `🔴 Netpay falló al reintentar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya intentó pagar antes y ahora está reintentando -- probablemente esté esperando respuesta.`);
   return { exito: false, error: resultadoPago.error };
 }
 
@@ -419,7 +419,7 @@ async function crearPedidoManualYGenerarLink({ telefono, nombreCliente, sucursal
 
   if (!resultadoPago.exito) {
     logger.error(`Fallo generacion de link de pago (manual) para ${pedido.id}: ${resultadoPago.error}`);
-    notificarDueno(`🔴 Netpay falló al generar un link de pago manual.\n\nPedido: ${pedido.id}\nSucursal: ${pedido.sucursal}\nMotivo: ${resultadoPago.error}\n\nEl pedido ya quedó registrado en el dashboard -- intenta "Reenviar link" desde ahí.`);
+    notificarDuenoPedido(pedido, `🔴 Netpay falló al generar un link de pago manual.\n\nPedido: ${pedido.id}\nSucursal: ${pedido.sucursal}\nMotivo: ${resultadoPago.error}\n\nEl pedido ya quedó registrado en el dashboard -- intenta "Reenviar link" desde ahí.`);
     return { exito: false, error: resultadoPago.error, pedidoId: pedido.id };
   }
 
@@ -454,7 +454,20 @@ async function resolverSucursalPorDistancia(zonaSugerida, coordsCliente) {
   }
 
   const sucursales = await db.obtenerSucursales();
-  const conCoords = sucursales.filter(s => s.lat && s.lng && s.activo !== false);
+  // CORREGIDO (04-dic-2026, hallazgo real con Diego -- pedidos llegando al
+  // POS sin que el los mandara): antes este filtro solo revisaba "activo"
+  // en la base de datos. Una sucursal interna/oculta (como "Sucursal de
+  // Prueba", que a propósito NO está en config/restaurante.js para que un
+  // cliente real jamás la pueda elegir por nombre o zona) se podía colar
+  // AQUI si alguien le ponía coordenadas y la dejaba "Activa" en el panel
+  // -- porque esta función (a diferencia de obtenerSucursalesActivas(), que
+  // sí lo hace) nunca cruzaba contra la lista real de sucursales de
+  // config/restaurante.js. Un cliente real compartiendo su ubicación GPS sí
+  // podía terminar asignado ahí. Ahora se exige ademas que la sucursal
+  // exista en esa lista -- misma protección que ya tenía el resto del flujo.
+  const restaurante = require("../../config/restaurante");
+  const nombresReales = new Set(restaurante.sucursales.map(s => s.nombre));
+  const conCoords = sucursales.filter(s => s.lat && s.lng && s.activo !== false && nombresReales.has(s.nombre));
 
   // Si todavia no se ha corrido el script de geocodificacion de sucursales,
   // no hay con que comparar -- no bloquear pedidos por esto.
@@ -684,9 +697,9 @@ async function crearPedidoDomicilioYPedirPago(telefono, opts) {
         // sin seguir saturando el WhatsApp de Diego por el mismo numero.
         const canceladosHoy = await db.contarPedidosCanceladosRecientes(telefono, 24);
         if (canceladosHoy <= 1) {
-          notificarDueno(`🟠 Un pedido se canceló automáticamente por falta de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nLink de pago: ${resultadoPago.linkPago}\n\nSi el cliente dice que sí pagó, revisa manualmente en el panel de Netpay -- puede ser que el aviso de pago no nos haya llegado.`);
+          notificarDuenoPedido(pedido, `🟠 Un pedido se canceló automáticamente por falta de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nLink de pago: ${resultadoPago.linkPago}\n\nSi el cliente dice que sí pagó, revisa manualmente en el panel de Netpay -- puede ser que el aviso de pago no nos haya llegado.`);
         } else if (canceladosHoy === 3) {
-          notificarDueno(`ℹ️ El número ${telefono.replace("whatsapp:", "")} ya lleva ${canceladosHoy} pedidos cancelados por falta de pago hoy. Probablemente no es un cliente real (o está probando el sistema) -- no te vamos a seguir avisando por cada uno hoy.`);
+          notificarDuenoPedido(pedido, `ℹ️ El número ${telefono.replace("whatsapp:", "")} ya lleva ${canceladosHoy} pedidos cancelados por falta de pago hoy. Probablemente no es un cliente real (o está probando el sistema) -- no te vamos a seguir avisando por cada uno hoy.`);
         } else {
           logger.info(`Pedido ${pedido.id}: aviso a Diego omitido (${telefono} ya lleva ${canceladosHoy} cancelaciones hoy)`);
         }
@@ -698,7 +711,7 @@ async function crearPedidoDomicilioYPedirPago(telefono, opts) {
       `😕 Tu pedido fue registrado (ID: ${pedido.id}) pero tuvimos un problema generando el link de pago. Te contactaremos en breve para confirmar el pago, o si prefieres no esperar, puedes ordenar directo en nuestra página oficial: https://pedir.mrsushi.mx/`
     );
     logger.error(`Fallo generacion de link de pago para ${pedido.id}: ${resultadoPago.error}`);
-    notificarDueno(`🔴 Netpay falló al generar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya recibió aviso, pero necesita que le confirmes el pago manualmente.`);
+    notificarDuenoPedido(pedido, `🔴 Netpay falló al generar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya recibió aviso, pero necesita que le confirmes el pago manualmente.`);
   }
 }
 
@@ -1397,7 +1410,7 @@ async function ejecutarAccion(accion, datos, telefono) {
             `😕 Tu pedido fue registrado (ID: ${pedido.id}) pero tuvimos un problema generando el link de pago. Te contactaremos en breve para confirmar el pago, o si prefieres no esperar, puedes ordenar directo en nuestra página oficial: https://pedir.mrsushi.mx/`
           );
           logger.error(`Fallo generacion de link de pago (via IA) para ${pedido.id}: ${resultadoPago.error}`);
-          notificarDueno(`🔴 Netpay falló al generar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya recibió aviso, pero necesita que le confirmes el pago manualmente.`);
+          notificarDuenoPedido(pedido, `🔴 Netpay falló al generar el link de pago.\n\nPedido: ${pedido.id}\nCliente: ${telefono.replace("whatsapp:", "")}\nMotivo: ${resultadoPago.error}\n\nEl cliente ya recibió aviso, pero necesita que le confirmes el pago manualmente.`);
         }
         return;
       }

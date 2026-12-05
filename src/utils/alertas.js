@@ -25,8 +25,30 @@
 // lada, ej. 5511223344 o +525511223344). Si no esta configurada, solo se
 // deja constancia en los logs -- esto es una alerta adicional, nunca debe
 // bloquear ni afectar el flujo real del pedido del cliente.
+//
+// NUEVO (05-dic-2026): para alertas SOBRE UN PEDIDO especifico, usar
+// notificarDuenoPedido(pedido, mensaje) en vez de notificarDueno(mensaje) a
+// secas -- esa version manda el aviso por correo (gratis) en vez de SMS
+// cuando el pedido es de una sucursal de prueba, ver la funcion mas abajo.
 // =============================================
 const logger = require("./logger");
+// NUEVO (05-dic-2026, pedido por Diego tras recibir un SMS real por una
+// prueba suya desde el dashboard -- "Sucursal de Prueba"): cada SMS cuesta
+// dinero real (ver conversacion del mismo dia, ~$0.90 USD por el formato
+// con emojis). Diego solo quiere pagar ese costo cuando de verdad afecta a
+// un pedido de un cliente real -- no cuando el/la equipo esta probando el
+// sistema a mano. La forma mas confiable de distinguir "real" de "prueba"
+// es la misma que ya se usa en resolverSucursalPorDistancia (whatsapp.js):
+// cruzar contra la lista fija de sucursales reales en config/restaurante.js
+// -- "Sucursal de Prueba" (y cualquier otra sucursal que alguien cree en la
+// base de datos para pruebas) nunca esta en esa lista.
+const restaurante = require("../../config/restaurante");
+const SUCURSALES_REALES = new Set(restaurante.sucursales.map((s) => s.nombre));
+// CAMBIADO (05-dic-2026, mismo dia, pedido por Diego): al principio esto
+// solo dejaba constancia en los logs de Railway para los pedidos de
+// prueba -- pero Diego si quiere enterarse, solo que SIN gastar el SMS. Se
+// reusa el correo de la prueba diaria (ver correo.js / Resend) para esto.
+const { notificarDuenoPorCorreo } = require("./correo");
 
 // NUEVO (13-oct-2026, reportado por Diego: la prueba diaria decia "todo
 // bien" pero el aviso nunca llegaba): el formato que pide Twilio es E.164
@@ -84,4 +106,23 @@ async function notificarDueno(mensaje) {
   }
 }
 
-module.exports = { notificarDueno };
+// Envuelve notificarDueno() para las alertas que son SOBRE UN PEDIDO
+// especifico (fallo de Netpay/Uber Direct en ese pedido) -- si la sucursal
+// del pedido no es una sucursal real (ej. "Sucursal de Prueba"), se asume
+// que es una prueba: en vez de gastar el SMS, el mismo aviso se manda por
+// correo (gratis, via Resend -- ver correo.js). Si es una sucursal real,
+// sigue siendo SMS como siempre.
+async function notificarDuenoPedido(pedido, mensaje) {
+  const sucursal = pedido && pedido.sucursal;
+  if (!sucursal || !SUCURSALES_REALES.has(sucursal)) {
+    logger.info(`Pedido de prueba (sucursal "${sucursal || "?"}") -- aviso por correo en vez de SMS: ${mensaje.substring(0, 100)}`);
+    const resultado = await notificarDuenoPorCorreo("Aviso de prueba Mr. Sushi", mensaje);
+    if (!resultado.enviado) {
+      logger.warn("El aviso de pedido de prueba por correo no se pudo enviar: " + resultado.error);
+    }
+    return { enviado: resultado.enviado, omitido: true, canal: "correo", error: resultado.error || null };
+  }
+  return notificarDueno(mensaje);
+}
+
+module.exports = { notificarDueno, notificarDuenoPedido };

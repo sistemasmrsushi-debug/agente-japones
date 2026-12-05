@@ -12,7 +12,7 @@ const { crearSesion, cerrarSesion, requireAuth, requireGerente, requireReportes,
 // aceptara el pedido. Ahora se dispara cuando el pedido pasa a "en_proceso"
 // (la cocina lo acepta), ver el endpoint PATCH /api/pedidos/:id/estado.
 const { despacharUberDirect } = require("../utils/despacho_uber");
-const { notificarDueno } = require("../utils/alertas");
+const { notificarDueno, notificarDuenoPedido } = require("../utils/alertas");
 // NUEVO (23-sep-2026, pedido por Diego): boton "Reenviar link" -- reusa la
 // misma logica de Netpay/facturacion/cupon que ya usaba el cliente cuando
 // escribia "ya pague"/"reintentar" por WhatsApp (ver reenviarLinkPago en
@@ -289,7 +289,7 @@ router.patch("/api/pedidos/:id/estado", requireAuth, bloquearSoloLectura, async 
         mensaje = (mensaje || "") + `\n\n🛵 Ya estamos buscando tu repartidor. Puedes seguirlo aquí:\n${resultadoUber.trackingUrl}`;
       } else if (!resultadoUber.exito) {
         logger.warn(`Pedido ${id} aceptado pero el despacho a Uber Direct fallo -- revisar manualmente.`);
-        notificarDueno(`🔴 Uber Direct falló al despachar un repartidor.\n\nPedido: ${id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nDirección: ${pedido.direccion || "—"}\n\nLa cocina ya aceptó el pedido pero NO se asignó repartidor -- hay que gestionarlo manualmente (llamar a un repartidor o volver a intentar el despacho).`);
+        notificarDuenoPedido(pedido, `🔴 Uber Direct falló al despachar un repartidor.\n\nPedido: ${id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nDirección: ${pedido.direccion || "—"}\n\nLa cocina ya aceptó el pedido pero NO se asignó repartidor -- hay que gestionarlo manualmente (llamar a un repartidor o volver a intentar el despacho).`);
       }
     }
 
@@ -360,7 +360,7 @@ router.post("/api/pedidos/:id/reenviar-repartidor", requireAuth, bloquearSoloLec
       res.json({ ok: true, trackingUrl: resultadoUber.trackingUrl || null });
     } else {
       logger.warn(`Pedido ${id}: se intento mandar otro repartidor pero el despacho a Uber Direct volvio a fallar.`);
-      notificarDueno(`🔴 Uber Direct volvió a fallar al intentar mandar otro repartidor.\n\nPedido: ${id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nDirección: ${pedido.direccion || "—"}\n\nEsta vez hay que gestionarlo totalmente fuera del sistema (repartidor propio, u otra plataforma).`);
+      notificarDuenoPedido(pedido, `🔴 Uber Direct volvió a fallar al intentar mandar otro repartidor.\n\nPedido: ${id}\nCliente: ${(pedido.telefono_cliente || "").replace("whatsapp:", "")}\nSucursal: ${pedido.sucursal}\nDirección: ${pedido.direccion || "—"}\n\nEsta vez hay que gestionarlo totalmente fuera del sistema (repartidor propio, u otra plataforma).`);
       res.status(502).json({ error: "No se pudo despachar un nuevo repartidor -- revisa los logs o intenta de nuevo en unos minutos" });
     }
   } catch (err) {
